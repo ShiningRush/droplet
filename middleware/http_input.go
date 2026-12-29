@@ -37,8 +37,9 @@ type HttpInputMiddleware struct {
 	BaseMiddleware
 	opt HttpInputOption
 
-	req       *http.Request
-	searchMap map[string][]byte
+	req        *http.Request
+	searchMap  map[string][]byte
+	urlEncoded bool
 }
 
 func NewHttpInputMiddleWare(opt HttpInputOption) *HttpInputMiddleware {
@@ -143,6 +144,7 @@ func (mw *HttpInputMiddleware) unmarshalFieldFromBody(ptr interface{}) error {
 			return err
 		}
 		mw.searchMap = m
+		_, mw.urlEncoded = s.(*codec.URLEncodedForm)
 	}
 
 	return nil
@@ -177,18 +179,7 @@ func (mw *HttpInputMiddleware) injectFieldFromUrlAndMap(ptr interface{}) error {
 }
 
 func (mw *HttpInputMiddleware) searchVal(src, name string, field reflect.Value) (findVal bool, err error) {
-	if src == "" && mw.opt.IsReadFromBody {
-		if mw.searchMap != nil {
-			if v, ok := mw.searchMap[name]; ok {
-				if field.Kind() == reflect.String {
-					field.Set(reflect.ValueOf(string(v)))
-					return true, nil
-				} else if field.Kind() == reflect.Slice {
-					field.Set(reflect.ValueOf(v))
-					return true, nil
-				}
-			}
-		}
+	if (src == "" && mw.opt.IsReadFromBody) || (mw.urlEncoded && src == "body") {
 		if name == "@body" {
 			if field.Type().Implements(reflect.TypeOf((*io.ReadCloser)(nil)).Elem()) {
 				field.Set(reflect.ValueOf(mw.req.Body))
@@ -200,8 +191,23 @@ func (mw *HttpInputMiddleware) searchVal(src, name string, field reflect.Value) 
 				return false, fmt.Errorf("read body failed: %w", err)
 			}
 			field.Set(reflect.ValueOf(bs))
+			return true, nil
 		}
-		return false, nil
+		v, ok := mw.searchMap[name]
+		if !ok || !field.CanSet() {
+			return false, nil
+		}
+		switch {
+		case field.Kind() == reflect.String:
+			field.SetString(string(v))
+		case field.Kind() == reflect.Slice && field.Type().Elem().Kind() == reflect.Uint8:
+			field.SetBytes(v)
+		case mw.urlEncoded:
+			return setFieldValue(name, string(v), field)
+		default:
+			return false, nil
+		}
+		return true, nil
 	}
 
 	val := ""
@@ -217,21 +223,31 @@ func (mw *HttpInputMiddleware) searchVal(src, name string, field reflect.Value) 
 		}
 		val = ck.Value
 	default:
-		val = mw.req.FormValue(name)
+		if mw.urlEncoded {
+			// FormValue would consume the body and prefer it over the query.
+			val = mw.req.URL.Query().Get(name)
+		} else {
+			val = mw.req.FormValue(name)
+		}
 	}
 
+	return setFieldValue(name, val, field)
+}
+
+// setFieldValue applies the same scalar conversions to form and URL fields.
+func setFieldValue(name, val string, field reflect.Value) (bool, error) {
 	tarVal, err := changeToFieldKind(val, field.Type())
 	if err != nil {
 		return false, fmt.Errorf("field[%s] covert failed: %w", name, err)
 	}
-	if tarVal == nil {
+	value := reflect.ValueOf(tarVal)
+	if !value.IsValid() || value.IsZero() {
 		return false, nil
 	}
-	if reflect.ValueOf(tarVal).IsZero() {
-		return false, nil
+	if !value.CanConvert(field.Type()) {
+		return false, fmt.Errorf("cannot convert field %s to %s", name, field.Type())
 	}
-
-	field.Set(reflect.ValueOf(tarVal))
+	field.Set(value.Convert(field.Type()))
 	return true, nil
 }
 

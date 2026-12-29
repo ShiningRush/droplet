@@ -128,6 +128,17 @@ auto_read: ({key},{source}) or @body
 - **source**: 可选值有 query, header, path, body(缺省默认)
 - **@body**: 特殊的取值，意味着获取原生的body作为字段值，此时你的字段类型应该为 **[]byte** or **io.ReadCloser**
 
+对于 `application/x-www-form-urlencoded` 请求，Droplet 会自动解码表单。例如，提交 `user_name=Li+Lei&count=2` 时，`Name` 为 `"Li Lei"`，`Count` 为 `2`：
+
+```go
+type FormInput struct {
+    Name  string `auto_read:"user_name"`
+    Count int    `auto_read:"count"`
+}
+```
+
+同名表单字段取第一个值。使用 `auto_read:"user_name,query"` 可单独读取 URL 中的同名参数，`auto_read:"@body"` 仍返回原始请求体。
+
 同时 Droplet 会自动使用 [validator](https://github.com/go-playground/validator) 对入参进行校验，因此你可以使用其 tag 来辅助验证参数合法性。
 
 ### 响应整形

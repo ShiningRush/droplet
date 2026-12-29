@@ -25,6 +25,7 @@ var (
 		Codec: []codec.Interface{
 			&codec.Json{},
 			&codec.MultipartForm{},
+			&codec.URLEncodedForm{},
 			&codec.Empty{},
 		},
 		ErrSetting: ErrSetting{
